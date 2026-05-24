@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Echo Runner 3D</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;overflow:hidden;touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;}
+body{background:#050510;color:#fff;font-family:'Segoe UI',sans-serif;width:100vw;height:100vh;}
+#game-container{position:absolute;top:0;left:0;width:100%;height:100%;}
+#ui{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:10;}
+#score-board{position:absolute;top:20px;left:50%;transform:translateX(-50%);text-align:center;}
+#score{font-size:32px;font-weight:900;text-shadow:0 0 20px #0ff;color:#0ff;letter-spacing:2px;}
+#best{font-size:14px;color:#888;margin-top:4px;}
+#echo-count{position:absolute;top:20px;right:20px;font-size:16px;color:#f0f;text-shadow:0 0 10px #f0f;}
+#controls-hint{position:absolute;bottom:80px;left:50%;transform:translateX(-50%);font-size:13px;color:#666;text-align:center;opacity:0.8;}
+#start-screen{position:absolute;top:0;left:0;width:100%;height:100%;background:rgba(5,5,16,0.95);display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:auto;z-index:20;}
+#start-screen h1{font-size:48px;font-weight:900;background:linear-gradient(90deg,#0ff,#f0f,#0ff);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-size:200% auto;animation:shine 3s linear infinite;text-align:center;line-height:1.2;}
+#start-screen h2{font-size:18px;color:#888;margin:10px 0 30px;text-align:center;max-width:300px;line-height:1.5;}
+@keyframes shine{to{background-position:200% center;}}
+.btn{padding:15px 50px;font-size:20px;font-weight:700;border:2px solid #0ff;background:transparent;color:#0ff;border-radius:30px;cursor:pointer;transition:all 0.3s;pointer-events:auto;}
+.btn:hover{background:#0ff;color:#000;box-shadow:0 0 30px #0ff;}
+#game-over{position:absolute;top:0;left:0;width:100%;height:100%;background:rgba(5,5,16,0.95);display:none;flex-direction:column;align-items:center;justify-content:center;pointer-events:auto;z-index:20;}
+#game-over h1{font-size:42px;color:#f55;text-shadow:0 0 20px #f55;}
+#final-score{font-size:24px;margin:20px 0;color:#fff;}
+#death-reason{font-size:16px;color:#f55;margin-bottom:20px;}
+#minimap{position:absolute;bottom:20px;right:20px;width:120px;height:120px;background:rgba(0,0,0,0.6);border:2px solid #0ff;border-radius:10px;pointer-events:none;z-index:10;}
+</style>
+</head>
+<body>
+<div id="game-container"></div>
+<div id="ui">
+  <div id="score-board"><div id="score">0</div><div id="best">En İyi: 0</div></div>
+  <div id="echo-count">Eko: 0</div>
+  <div id="controls-hint">👆 Dokun & Sürükle = Yön<br>👆 Hızlı Dokun = Zıpla</div>
+  <canvas id="minimap"></canvas>
+</div>
+<div id="start-screen">
+  <h1>ECHO<br>RUNNER 3D</h1>
+  <h2>Kendi geçmişinden kaç!<br>Her 2 saniyede bir eko bırakırsın.<br>Kendi gölgene çarpma!</h2>
+  <button class="btn" onclick="startGame()">BAŞLA</button>
+</div>
+<div id="game-over">
+  <h1>BOOM!</h1>
+  <div id="death-reason">Kendi ekonla çarpıştın!</div>
+  <div id="final-score">Skor: 0</div>
+  <button class="btn" onclick="restartGame()">TEKRAR OYNA</button>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ============================================================
+// ECHO RUNNER 3D - Kendi Gecmisinden Kac!
+// ============================================================
+let scene,camera,renderer,player,ground,gridHelper;
+let echoes=[];let echoQueue=[];let particles=[];
+let score=0;let bestScore=localStorage.getItem('echoBest')||0;
+let isPlaying=false;let isGameOver=false;
+let playerSpeed=12;let sideSpeed=0;let jumpVel=0;
+const GRAVITY=-35;const JUMP_FORCE=14;const LANE_WIDTH=6;
+let lastEchoTime=0;const ECHO_INTERVAL=2000;const ECHO_LIFE=8000;
+let touchStartX=0;let touchStartY=0;let isTouching=false;
+let minimapCanvas,minimapCtx;
+
+// Renk paleti
+const COLORS={player:0x00ffff,echo:0xff00ff,ground:0x0a0a1a,grid:0x1a1a3a,particle:0x00ffaa};
+
+function init(){
+  const container=document.getElementById('game-container');
+  scene=new THREE.Scene();
+  scene.fog=new THREE.FogExp2(0x050510,0.02);
+  
+  camera=new THREE.PerspectiveCamera(70,window.innerWidth/window.innerHeight,0.1,200);
+  camera.position.set(0,5,-8);
+  
+  renderer=new THREE.WebGLRenderer({antialias:true,alpha:false});
+  renderer.setSize(window.innerWidth,window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
+  renderer.shadowMap.enabled=true;
+  renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+  container.appendChild(renderer.domElement);
+  
+  // Isiklar
+  const ambient=new THREE.AmbientLight(0x404080,0.5);
+  scene.add(ambient);
+  const dirLight=new THREE.DirectionalLight(0xffffff,0.8);
+  dirLight.position.set(10,20,10);
+  dirLight.castShadow=true;
+  dirLight.shadow.mapSize.width=2048;
+  dirLight.shadow.mapSize.height=2048;
+  scene.add(dirLight);
+  const pointLight=new THREE.PointLight(0x00ffff,1,20);
+  pointLight.position.set(0,5,0);
+  scene.add(pointLight);
+  
+  // Zemin
+  const groundGeo=new THREE.PlaneGeometry(200,1000);
+  const groundMat=new THREE.MeshStandardMaterial({color:COLORS.ground,roughness:0.8,metalness:0.2});
+  ground=new THREE.Mesh(groundGeo,groundMat);
+  ground.rotation.x=-Math.PI/2;
+  ground.receiveShadow=true;
+  scene.add(ground);
+  
+  // Grid
+  gridHelper=new THREE.GridHelper(200,100,0x00ffff,0x1a1a3a);
+  gridHelper.position.y=0.01;
+  scene.add(gridHelper);
+  
+  // Oyuncu
+  const playerGeo=new THREE.BoxGeometry(1,1,1);
+  const playerMat=new THREE.MeshStandardMaterial({
+    color:COLORS.player,emissive:COLORS.player,emissiveIntensity:0.5,
+    roughness:0.2,metalness:0.8
+  });
+  player=new THREE.Mesh(playerGeo,playerMat);
+  player.position.set(0,0.5,0);
+  player.castShadow=true;
+  scene.add(player);
+  
+  // Oyuncu isigi
+  const pLight=new THREE.PointLight(COLORS.player,2,10);
+  pLight.position.set(0,2,0);
+  player.add(pLight);
+  
+  // Neon duvarlar (dekor)
+  for(let i=0;i<30;i++){
+    createWall(i*30+20);
+  }
+  
+  // Minimap
+  minimapCanvas=document.getElementById('minimap');
+  minimapCtx=minimapCanvas.getContext('2d');
+  minimapCanvas.width=120;
+  minimapCanvas.height=120;
+  
+  document.getElementById('best').textContent='En İyi: '+Math.floor(bestScore);
+  
+  window.addEventListener('resize',onResize);
+  setupControls();
+  animate();
+}
+
+function createWall(zPos){
+  const side=Math.random()>0.5?1:-1;
+  const height=2+Math.random()*4;
+  const geo=new THREE.BoxGeometry(1,height,2);
+  const mat=new THREE.MeshStandardMaterial({
+    color:0x111133,emissive:0x222266,emissiveIntensity:0.3,
+    transparent:true,opacity:0.8
+  });
+  const wall=new THREE.Mesh(geo,mat);
+  wall.position.set(side*(8+Math.random()*4),height/2,zPos);
+  scene.add(wall);
+  
+  // Neon serit
+  const stripGeo=new THREE.BoxGeometry(0.1,0.1,2.2);
+  const stripMat=new THREE.MeshBasicMaterial({color:Math.random()>0.5?0x00ffff:0xff00ff});
+  const strip=new THREE.Mesh(stripGeo,stripMat);
+  strip.position.y=height/2;
+  wall.add(strip);
+}
+
+function setupControls(){
+  const canvas=renderer.domElement;
+  
+  canvas.addEventListener('touchstart',e=>{
+    e.preventDefault();
+    isTouching=true;
+    touchStartX=e.touches[0].clientX;
+    touchStartY=e.touches[0].clientY;
+  },{passive:false});
+  
+  canvas.addEventListener('touchmove',e=>{
+    e.preventDefault();
+    if(!isTouching||!isPlaying)return;
+    const dx=e.touches[0].clientX-touchStartX;
+    const dy=e.touches[0].clientY-touchStartY;
+    sideSpeed=dx*0.015;
+    if(Math.abs(dy)>30&&dy<0&&player.position.y<=0.55){
+      jumpVel=JUMP_FORCE;
+      touchStartY=e.touches[0].clientY;
+    }
+    touchStartX=e.touches[0].clientX;
+  },{passive:false});
+  
+  canvas.addEventListener('touchend',e=>{
+    e.preventDefault();
+    isTouching=false;
+    sideSpeed=0;
+  });
+  
+  // Mouse destegi (test icin)
+  canvas.addEventListener('mousedown',e=>{
+    isTouching=true;
+    touchStartX=e.clientX;
+    touchStartY=e.clientY;
+  });
+  canvas.addEventListener('mousemove',e=>{
+    if(!isTouching||!isPlaying)return;
+    const dx=e.clientX-touchStartX;
+    sideSpeed=dx*0.01;
+    touchStartX=e.clientX;
+  });
+  canvas.addEventListener('mouseup',()=>{isTouching=false;sideSpeed=0;});
+  canvas.addEventListener('click',()=>{
+    if(isPlaying&&player.position.y<=0.55)jumpVel=JUMP_FORCE;
+  });
+}
+
+function startGame(){
+  document.getElementById('start-screen').style.display='none';
+  resetGame();
+  isPlaying=true;
+}
+
+function restartGame(){
+  document.getElementById('game-over').style.display='none';
+  resetGame();
+  isPlaying=true;
+  isGameOver=false;
+}
+
+function resetGame(){
+  player.position.set(0,0.5,0);
+  player.rotation.set(0,0,0);
+  sideSpeed=0;jumpVel=0;score=0;lastEchoTime=0;
+  
+  echoes.forEach(e=>scene.remove(e.mesh));
+  echoes=[];
+  echoQueue=[];
+  particles.forEach(p=>scene.remove(p.mesh));
+  particles=[];
+  
+  camera.position.set(0,5,-8);
+  camera.lookAt(0,0,10);
+  
+  document.getElementById('score').textContent='0';
+  document.getElementById('echo-count').textContent='Eko: 0';
+}
+
+function spawnEcho(){
+  const echoGeo=new THREE.BoxGeometry(0.9,0.9,0.9);
+  const echoMat=new THREE.MeshStandardMaterial({
+    color:COLORS.echo,emissive:COLORS.echo,emissiveIntensity:0.6,
+    transparent:true,opacity:0.7,roughness:0.2,metalness:0.8
+  });
+  const echoMesh=new THREE.Mesh(echoGeo,echoMat);
+  
+  const trailPos=echoQueue[0];
+  echoMesh.position.set(trailPos.x,trailPos.y,trailPos.z);
+  echoMesh.castShadow=true;
+  scene.add(echoMesh);
+  
+  const echoLight=new THREE.PointLight(COLORS.echo,1.5,8);
+  echoLight.position.set(0,1,0);
+  echoMesh.add(echoLight);
+  
+  echoes.push({
+    mesh:echoMesh,
+    path:echoQueue.slice(),
+    pathIndex:0,
+    speed:playerSpeed,
+    born:Date.now(),
+    alive:true
+  });
+  
+  // Partikul efekti
+  createParticles(player.position.x,player.position.y,player.position.z,COLORS.echo,8);
+}
+
+function createParticles(x,y,z,color,count){
+  for(let i=0;i<count;i++){
+    const geo=new THREE.BoxGeometry(0.1,0.1,0.1);
+    const mat=new THREE.MeshBasicMaterial({color:color});
+    const mesh=new THREE.Mesh(geo,mat);
+    mesh.position.set(x,y,z);
+    const vel=new THREE.Vector3(
+      (Math.random()-0.5)*5,
+      Math.random()*5,
+      (Math.random()-0.5)*5
+    );
+    scene.add(mesh);
+    particles.push({mesh:mesh,vel:vel,life:1.0});
+  }
+}
+
+function updateEchoes(dt){
+  const now=Date.now();
+  
+  for(let i=echoes.length-1;i>=0;i--){
+    const echo=echoes[i];
+    if(!echo.alive)continue;
+    
+    // Eko yasam suresi
+    if(now-echo.born>ECHO_LIFE){
+      echo.alive=false;
+      scene.remove(echo.mesh);
+      echoes.splice(i,1);
+      continue;
+    }
+    
+    // Eko hareketi - kaydedilmis rotayi takip et
+    if(echo.pathIndex<echo.path.length-1){
+      const target=echo.path[echo.pathIndex+1];
+      const current=echo.mesh.position;
+      const dir=new THREE.Vector3(target.x-current.x,target.y-current.y,target.z-current.z);
+      const dist=dir.length();
+      
+      if(dist<0.3){
+        echo.pathIndex++;
+      }else{
+        dir.normalize();
+        const moveSpeed=playerSpeed*dt*1.1; // Biraz daha hizli
+        current.x+=dir.x*moveSpeed;
+        current.y+=dir.y*moveSpeed;
+        current.z+=dir.z*moveSpeed;
+      }
+    }else{
+      // Son noktaya ulasti, ileriye dogru devam et
+      echo.mesh.position.z+=playerSpeed*dt;
+    }
+    
+    // Eko yok olma animasyonu
+    const age=(now-echo.born)/ECHO_LIFE;
+    echo.mesh.material.opacity=0.7*(1-age);
+    echo.mesh.rotation.y+=dt*2;
+    echo.mesh.rotation.x+=dt;
+  }
+  
+  document.getElementById('echo-count').textContent='Eko: '+echoes.length;
+}
+
+function checkCollisions(){
+  const pPos=player.position;
+  const pBox=new THREE.Box3().setFromObject(player);
+  
+  for(const echo of echoes){
+    if(!echo.alive)continue;
+    const dist=pPos.distanceTo(echo.mesh.position);
+    if(dist<0.9){
+      gameOver('Kendi ekonla çarpıştın!');
+      return;
+    }
+  }
+  
+  // Zeminden dusme
+  if(pPos.y<-5){
+    gameOver('Uçuruma düştün!');
+  }
+}
+
+function gameOver(reason){
+  isPlaying=false;
+  isGameOver=true;
+  
+  if(score>bestScore){
+    bestScore=score;
+    localStorage.setItem('echoBest',bestScore);
+    document.getElementById('best').textContent='En İyi: '+Math.floor(bestScore);
+  }
+  
+  document.getElementById('death-reason').textContent=reason;
+  document.getElementById('final-score').textContent='Skor: '+Math.floor(score);
+  document.getElementById('game-over').style.display='flex';
+  
+  // Patlama efekti
+  createParticles(player.position.x,player.position.y,player.position.z,COLORS.player,20);
+}
+
+function updateParticles(dt){
+  for(let i=particles.length-1;i>=0;i--){
+    const p=particles[i];
+    p.life-=dt*2;
+    p.mesh.position.x+=p.vel.x*dt;
+    p.mesh.position.y+=p.vel.y*dt;
+    p.mesh.position.z+=p.vel.z*dt;
+    p.vel.y-=GRAVITY*dt*0.1;
+    p.mesh.scale.setScalar(p.life);
+    p.mesh.rotation.x+=dt*5;
+    
+    if(p.life<=0){
+      scene.remove(p.mesh);
+      particles.splice(i,1);
+    }
+  }
+}
+
+function drawMinimap(){
+  const ctx=minimapCtx;
+  const w=minimapCanvas.width;
+  const h=minimapCanvas.height;
+  ctx.fillStyle='rgba(5,5,16,0.8)';
+  ctx.fillRect(0,0,w,h);
+  
+  const scale=2;
+  const offsetX=w/2;
+  const offsetZ=h/2;
+  
+  // Oyuncu
+  ctx.fillStyle='#0ff';
+  ctx.beginPath();
+  ctx.arc(offsetX+player.position.x*scale,offsetZ-player.position.z*scale,4,0,Math.PI*2);
+  ctx.fill();
+  
+  // Eko'lar
+  ctx.fillStyle='#f0f';
+  for(const echo of echoes){
+    if(!echo.alive)continue;
+    ctx.beginPath();
+    ctx.arc(offsetX+echo.mesh.position.x*scale,offsetZ-echo.mesh.position.z*scale,3,0,Math.PI*2);
+    ctx.fill();
+  }
+  
+  // Cizgiler
+  ctx.strokeStyle='rgba(0,255,255,0.3)';
+  ctx.strokeRect(0,0,w,h);
+}
+
+function animate(){
+  requestAnimationFrame(animate);
+  
+  const dt=0.016; // ~60fps sabit
+  
+  if(isPlaying&&!isGameOver){
+    // Zaman
+    score+=dt;
+    document.getElementById('score').textContent=Math.floor(score);
+    
+    // Oyuncu hareketi
+    player.position.z+=playerSpeed*dt;
+    player.position.x+=sideSpeed;
+    player.position.x=Math.max(-LANE_WIDTH,Math.min(LANE_WIDTH,player.position.x));
+    
+    // Ziplama fizigi
+    if(jumpVel!==0||player.position.y>0.5){
+      jumpVel+=GRAVITY*dt;
+      player.position.y+=jumpVel*dt;
+      if(player.position.y<=0.5){
+        player.position.y=0.5;
+        jumpVel=0;
+        createParticles(player.position.x,0.3,player.position.z,COLORS.particle,4);
+      }
+    }
+    
+    // Oyuncu donusu
+    player.rotation.z=-sideSpeed*0.3;
+    player.rotation.y+=dt*3;
+    player.rotation.x=Math.sin(score*3)*0.1;
+    
+    // Kamera takip
+    const targetCamZ=player.position.z-8;
+    const targetCamX=player.position.x*0.5;
+    camera.position.z+= (targetCamZ-camera.position.z)*0.1;
+    camera.position.x+= (targetCamX-camera.position.x)*0.1;
+    camera.position.y=5+Math.sin(score*2)*0.3;
+    camera.lookAt(player.position.x,player.position.y+1,player.position.z+10);
+    
+    // Zemin & grid takip
+    ground.position.z=player.position.z+200;
+    gridHelper.position.z=player.position.z;
+    
+    // Eko kaydi
+    const now=Date.now();
+    echoQueue.push({x:player.position.x,y:player.position.y,z:player.position.z});
+    if(echoQueue.length>120)echoQueue.shift(); // ~2 saniye kayit (60fps)
+    
+    // Eko spawn
+    if(now-lastEchoTime>ECHO_INTERVAL){
+      if(echoQueue.length>10){
+        spawnEcho();
+      }
+      lastEchoTime=now;
+    }
+    
+    // Hiz artisi
+    playerSpeed=12+score*0.1;
+    
+    updateEchoes(dt);
+    checkCollisions();
+  }
+  
+  updateParticles(dt);
+  drawMinimap();
+  renderer.render(scene,camera);
+}
+
+function onResize(){
+  camera.aspect=window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth,window.innerHeight);
+}
+
+// Baslat
+init();
+</script>
+</body>
+</html>
